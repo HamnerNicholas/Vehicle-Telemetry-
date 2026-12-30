@@ -1,0 +1,19 @@
+idf_component_register(
+    SRCS
+        "ui.cpp"
+        "dashboard_manager.cpp"
+        "widget_manager.cpp"
+        "numeric_widget.cpp"
+        "circular_widget.cpp"
+        "horizontal_bar_widget.cpp"
+        "vertical_bar_widget.cpp"
+        "line_graph_widget.cpp"
+        "status_widget.cpp"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        lvgl
+        widgets
+        telemetry
+        dashboard_library
+)
