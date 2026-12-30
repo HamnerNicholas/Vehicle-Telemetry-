@@ -13,4 +13,5 @@ idf_component_register(
         telemetry
         telemetry_simulator
         sd_card
+        dashboard_storage
 )

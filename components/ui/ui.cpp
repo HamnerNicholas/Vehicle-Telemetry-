@@ -102,8 +102,9 @@ struct DashboardNameUI
     lv_obj_t *input = nullptr;
 
     lv_obj_t *keyboard = nullptr;
-};
 
+    lv_obj_t *startup_checkbox = nullptr;
+};
 static DashboardNameUI dashboard_name_ui;
 
 
@@ -756,7 +757,10 @@ static void finish_dashboard_edit(
         if (modified)
         {
             printf(
-                "Dashboard changes saved (RAM)\n"
+                "Dashboard changes saved (%s)\n",
+                dashboard_library_persistence_enabled()
+                    ? "SD card"
+                    : "RAM only"
             );
         }
         else
@@ -765,8 +769,6 @@ static void finish_dashboard_edit(
                 "No dashboard changes detected\n"
             );
         }
-
-        // Future SD card save will occur here
     }
 
     // =========================================
@@ -3152,17 +3154,27 @@ static void dashboard_name_apply_cb(lv_event_t *)
         );
 
     // =========================================
-    // Rename existing dashboard
+    // Update existing dashboard properties
     // =========================================
 
     if (dashboard_name_ui.renaming)
     {
         DashboardId id = dashboard_name_ui.id;
 
-        if (!dashboard_library_rename(id, name))
+        bool make_startup =
+            dashboard_name_ui.startup_checkbox != nullptr &&
+            lv_obj_has_state(
+                dashboard_name_ui.startup_checkbox,
+                LV_STATE_CHECKED
+            );
+
+        if (!dashboard_library_update_properties(
+                id,
+                name,
+                make_startup))
         {
             dashboard_menu_error(
-                "Enter a valid, unique name"
+                "Invalid name or storage save failed"
             );
 
             return;
@@ -3303,7 +3315,7 @@ static void open_dashboard_name_menu(
 
     lv_obj_t *modal = create_editor_modal(
         renaming
-            ? "Rename Dashboard"
+            ? "Edit Dashboard"
             : "New Dashboard"
     );
 
@@ -3389,8 +3401,11 @@ static void open_dashboard_name_menu(
     lv_obj_t *apply_button =
         create_dashboard_action(
             modal,
-            renaming ? "Apply Name" : "Create Dashboard",
-            20, 155,
+            renaming
+                ? "Save Changes"
+                : "Create Dashboard",
+            20,
+            renaming ? 185 : 155,
             280,
             dashboard_name_apply_cb
         );
@@ -3401,6 +3416,50 @@ static void open_dashboard_name_menu(
         0
     );
 
+    // =============================================
+    // Startup dashboard preference
+    // =============================================
+
+    if (renaming)
+    {
+        dashboard_name_ui.startup_checkbox =
+            lv_checkbox_create(modal);
+
+        lv_checkbox_set_text(
+            dashboard_name_ui.startup_checkbox,
+            "Set as startup dashboard"
+        );
+
+        lv_obj_set_style_text_color(
+            dashboard_name_ui.startup_checkbox,
+            lv_color_hex(0xFFFFFF),
+            LV_PART_MAIN
+        );
+
+        lv_obj_align(
+            dashboard_name_ui.startup_checkbox,
+            LV_ALIGN_TOP_LEFT,
+            15, 145
+        );
+
+        bool is_startup =
+            id == dashboard_library_get_startup_id();
+
+        if (is_startup)
+        {
+            lv_obj_add_state(
+                dashboard_name_ui.startup_checkbox,
+                LV_STATE_CHECKED
+            );
+
+            // Always retain one startup dashboard
+            lv_obj_add_state(
+                dashboard_name_ui.startup_checkbox,
+                LV_STATE_DISABLED
+            );
+        }
+    }
+
     // =========================================
     // Status information
     // =========================================
@@ -3408,12 +3467,17 @@ static void open_dashboard_name_menu(
     lv_obj_align(
         editor_modal_message,
         LV_ALIGN_TOP_MID,
-        0, 210
+        0,
+        renaming ? 235 : 210
     );
 
     lv_label_set_text(
         editor_modal_message,
-        "Enter a unique dashboard name"
+        dashboard_library_persistence_enabled()
+            ? (renaming
+                ? "Edit dashboard properties"
+                : "Enter a unique dashboard name")
+            : "Storage unavailable - RAM only"
     );
 
     // =========================================
@@ -3457,6 +3521,19 @@ static void open_dashboard_name_menu(
         LV_EVENT_CANCEL,
         nullptr
     );
+
+    if (renaming)
+    {
+        lv_keyboard_set_textarea(
+            dashboard_name_ui.keyboard,
+            nullptr
+        );
+
+        lv_obj_add_flag(
+            dashboard_name_ui.keyboard,
+            LV_OBJ_FLAG_HIDDEN
+        );
+    }
 }
 
 static void create_dashboard_cb(lv_event_t *)
@@ -3725,6 +3802,10 @@ static void dashboard_menu_cb(lv_event_t *)
             current_dashboard != nullptr &&
             dashboard.id == current_dashboard->id;
 
+        bool startup =
+            dashboard.id ==
+                dashboard_library_get_startup_id();
+
         lv_obj_t *button = lv_btn_create(list);
 
         lv_obj_set_size(
@@ -3820,17 +3901,20 @@ static void dashboard_menu_cb(lv_event_t *)
 
         lv_label_set_text_fmt(
             info_label,
-            "%u widgets%s",
+            "%u widgets%s%s",
             static_cast<unsigned>(
                 dashboard.widgets.size()
             ),
-            active ? " | Active" : ""
+            active ? " | Active" : "",
+            startup ? " | Startup" : ""
         );
 
         lv_obj_set_style_text_color(
             info_label,
             lv_color_hex(
-                active ? 0x4ADE80 : 0x94A3B8
+                startup ? 0xFACC15 :
+                active  ? 0x4ADE80 :
+                        0x94A3B8
             ),
             0
         );
@@ -3879,7 +3963,7 @@ static void dashboard_menu_cb(lv_event_t *)
     lv_obj_t *rename_button =
         create_dashboard_action(
             modal,
-            "Rename Active",
+            "Edit Active",
             165, 346,
             145,
             rename_dashboard_cb
@@ -3941,6 +4025,29 @@ static void save_dashboard_changes_cb(
     lv_event_t *
 )
 {
+    if (current_dashboard == nullptr ||
+        !dashboard_manager_is_editing())
+    {
+        return;
+    }
+
+    // Persist changes before ending the transaction
+    if (!dashboard_library_save())
+    {
+        lv_label_set_text(
+            editor_modal_message,
+            "Storage save failed. Please retry."
+        );
+
+        lv_obj_set_style_text_color(
+            editor_modal_message,
+            lv_color_hex(0xEF4444),
+            0
+        );
+
+        return;
+    }
+
     close_editor_modal();
 
     finish_dashboard_edit(true);
@@ -4092,7 +4199,10 @@ static void open_finish_edit_menu()
 
     lv_label_set_text(
         editor_modal_message,
-        "Dashboard has unsaved changes"
+
+        dashboard_library_persistence_enabled()
+            ? "Dashboard has unsaved changes"
+            : "Storage unavailable - RAM only"
     );
 
     printf(
@@ -4558,26 +4668,46 @@ void ui_init()
     dashboard_library_init();
 
 
-    // =========================================
-    // Load first available dashboard
-    // =========================================
+    // =============================================
+    // Load configured startup dashboard
+    // =============================================
 
-    const auto &dashboards =
-        dashboard_library_all();
+    Dashboard *initial_dashboard =
+        dashboard_library_get_startup();
 
-    if (!dashboards.empty())
+    if (initial_dashboard != nullptr)
     {
-        Dashboard *initial_dashboard =
-            dashboard_library_get(
-                dashboards.front().id
-            );
+        printf(
+            "Opening startup dashboard: [%lu] %s\n",
+            static_cast<unsigned long>(
+                initial_dashboard->id
+            ),
+            initial_dashboard->name.c_str()
+        );
 
-        if (initial_dashboard != nullptr)
+        if (!show_dashboard(*initial_dashboard))
         {
-            show_dashboard(*initial_dashboard);
+            // Attempt another dashboard if rendering fails
+            for (const Dashboard &dashboard :
+                dashboard_library_all())
+            {
+                if (dashboard.id == initial_dashboard->id)
+                {
+                    continue;
+                }
+
+                Dashboard *fallback =
+                    dashboard_library_get(dashboard.id);
+
+                if (fallback != nullptr &&
+                    show_dashboard(*fallback))
+                {
+                    printf("Fallback dashboard loaded\n");
+                    break;
+                }
+            }
         }
     }
-
 
     // =========================================
     // Start graphical refresh timer

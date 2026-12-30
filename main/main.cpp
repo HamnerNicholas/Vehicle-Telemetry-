@@ -14,6 +14,8 @@
 
 #include "sd_card.hpp"
 
+#include "dashboard_storage.hpp"
+
 extern "C"
 {
     #include "lv_port_disp.h"
@@ -44,21 +46,42 @@ extern "C" void app_main(void)
     lv_init();
 
     // =============================================
-// Initialize persistent storage
-// =============================================
+    // Initialize persistent storage
+    // =============================================
 
-esp_err_t sd_result = sd_card_mount();
+    esp_err_t sd_result = sd_card_mount();
 
-if (sd_result == ESP_OK)
-{
-    printf("SD card initialization: PASS\n");
+    if (sd_result == ESP_OK)
+    {
+        printf("SD card initialization: PASS\n");
 
-    bool storage_test = sd_card_test();
+        bool storage_test = sd_card_test();
 
-    printf(
-        "SD card storage test: %s\n",
-        storage_test ? "PASS" : "FAIL"
-        );
+        printf(
+            "SD card storage test: %s\n",
+            storage_test ? "PASS" : "FAIL"
+            );
+        if (dashboard_storage_test())
+        {
+            printf("Dashboard persistence test: PASS\n");
+        }
+        else
+        {
+            printf("Dashboard persistence test: FAIL\n");
+        }
+
+        // =============================================
+        // Initialize persistent dashboard library
+        // =============================================
+
+        if (dashboard_storage_init())
+        {
+            printf("Dashboard persistence: ENABLED\n");
+        }
+        else
+        {
+            printf("Dashboard persistence: RAM ONLY\n");
+        }
     }
     else
     {

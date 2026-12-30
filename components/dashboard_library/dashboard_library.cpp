@@ -2,6 +2,7 @@
 
 #include <cstdio>
 
+#include <utility>
 
 // =============================================
 // Dashboard storage
@@ -10,6 +11,11 @@
 static std::list<Dashboard> dashboards;
 
 static DashboardId next_dashboard_id = 1;
+
+static DashboardId startup_dashboard_id =
+    INVALID_DASHBOARD_ID;
+
+static DashboardSaveCallback save_callback = nullptr;
 
 static constexpr std::size_t MAX_NAME_LENGTH = 40;
 
@@ -66,6 +72,145 @@ static bool valid_name(
 
 
 // =============================================
+// Configure dashboard persistence
+// =============================================
+
+void dashboard_library_set_save_callback(
+    DashboardSaveCallback callback
+)
+{
+    save_callback = callback;
+}
+
+bool dashboard_library_persistence_enabled()
+{
+    return save_callback != nullptr;
+}
+
+
+// =============================================
+// Save dashboard collection
+// =============================================
+
+bool dashboard_library_save()
+{
+    if (save_callback == nullptr)
+    {
+        printf("Dashboard changes saved in RAM only\n");
+
+        return true;
+    }
+
+    return save_callback(
+        dashboards,
+        next_dashboard_id,
+        startup_dashboard_id
+    );
+}
+
+
+// =============================================
+// Validate stored dashboard collection
+// =============================================
+
+bool dashboard_library_validate_collection(
+    const std::list<Dashboard> &collection,
+    DashboardId next_id,
+    DashboardId startup_id
+)
+{
+    if (collection.empty() ||
+        next_id == INVALID_DASHBOARD_ID ||
+        startup_id == INVALID_DASHBOARD_ID)
+    {
+        return false;
+    }
+
+    bool startup_found = false;
+
+    for (auto a = collection.begin();
+         a != collection.end();
+         ++a)
+    {
+        if (a->id == INVALID_DASHBOARD_ID ||
+            a->id >= next_id ||
+            a->name.empty() ||
+            a->name.size() > MAX_NAME_LENGTH ||
+            normalize_name(a->name) != a->name)
+        {
+            return false;
+        }
+
+        if (a->id == startup_id)
+        {
+            startup_found = true;
+        }
+
+        // Check for duplicate IDs and names
+        for (auto b = collection.begin();
+             b != a;
+             ++b)
+        {
+            if (a->id == b->id ||
+                a->name == b->name)
+            {
+                return false;
+            }
+        }
+    }
+
+    return startup_found;
+}
+
+
+// =============================================
+// Restore dashboard collection
+// =============================================
+
+bool dashboard_library_restore(
+    std::list<Dashboard> collection,
+    DashboardId next_id,
+    DashboardId startup_id
+)
+{
+    if (!dashboards.empty())
+    {
+        return false;
+    }
+
+    if (!dashboard_library_validate_collection(
+            collection,
+            next_id,
+            startup_id))
+    {
+        return false;
+    }
+
+    dashboards.swap(collection);
+
+    next_dashboard_id = next_id;
+
+    startup_dashboard_id = startup_id;
+
+    printf(
+        "Dashboard library restored: %u dashboards\n",
+        static_cast<unsigned>(dashboards.size())
+    );
+
+    printf(
+        "Next dashboard ID: %lu\n",
+        static_cast<unsigned long>(next_dashboard_id)
+    );
+
+    printf(
+        "Startup dashboard ID: %lu\n",
+        static_cast<unsigned long>(startup_dashboard_id)
+    );
+
+    return true;
+}
+
+// =============================================
 // Create dashboard
 // =============================================
 
@@ -76,10 +221,14 @@ Dashboard *dashboard_library_create(
     std::string normalized = normalize_name(name);
 
     if (!valid_name(normalized) ||
-        next_dashboard_id == INVALID_DASHBOARD_ID)
+        next_dashboard_id == INVALID_DASHBOARD_ID ||
+        next_dashboard_id == UINT32_MAX)
     {
         return nullptr;
     }
+
+    DashboardId previous_startup_id =
+        startup_dashboard_id;
 
     dashboards.push_back(
         Dashboard
@@ -89,6 +238,26 @@ Dashboard *dashboard_library_create(
             next_dashboard_id++
         }
     );
+
+    // First dashboard becomes the startup dashboard
+    if (startup_dashboard_id == INVALID_DASHBOARD_ID)
+    {
+        startup_dashboard_id = dashboards.back().id;
+    }
+
+    if (!dashboard_library_save())
+    {
+        dashboards.pop_back();
+
+        next_dashboard_id--;
+
+        startup_dashboard_id =
+            previous_startup_id;
+
+        printf("Dashboard creation save failed\n");
+
+        return nullptr;
+    }
 
     Dashboard &dashboard = dashboards.back();
 
@@ -100,7 +269,6 @@ Dashboard *dashboard_library_create(
 
     return &dashboard;
 }
-
 
 // =============================================
 // Find dashboard
@@ -119,14 +287,47 @@ Dashboard *dashboard_library_get(DashboardId id)
     return nullptr;
 }
 
+// =============================================
+// Retrieve startup dashboard
+// =============================================
+
+DashboardId dashboard_library_get_startup_id()
+{
+    return startup_dashboard_id;
+}
+
+
+Dashboard *dashboard_library_get_startup()
+{
+    Dashboard *dashboard =
+        dashboard_library_get(startup_dashboard_id);
+
+    if (dashboard != nullptr)
+    {
+        return dashboard;
+    }
+
+    // Defensive fallback
+    if (!dashboards.empty())
+    {
+        return &dashboards.front();
+    }
+
+    return nullptr;
+}
 
 // =============================================
 // Rename dashboard
 // =============================================
 
-bool dashboard_library_rename(
+// =============================================
+// Update dashboard properties
+// =============================================
+
+bool dashboard_library_update_properties(
     DashboardId id,
-    const std::string &name
+    const std::string &name,
+    bool make_startup
 )
 {
     Dashboard *dashboard =
@@ -144,15 +345,72 @@ bool dashboard_library_rename(
         return false;
     }
 
+    DashboardId proposed_startup_id =
+        make_startup
+            ? id
+            : startup_dashboard_id;
+
+    // Avoid unnecessary SD card writes
+    if (dashboard->name == normalized &&
+        startup_dashboard_id == proposed_startup_id)
+    {
+        return true;
+    }
+
+    // Preserve existing properties
+    std::string previous_name = dashboard->name;
+
+    DashboardId previous_startup_id =
+        startup_dashboard_id;
+
+    // Apply proposed changes
     dashboard->name = normalized;
 
+    startup_dashboard_id =
+        proposed_startup_id;
+
+    // Persist both properties together
+    if (!dashboard_library_save())
+    {
+        dashboard->name.swap(previous_name);
+
+        startup_dashboard_id =
+            previous_startup_id;
+
+        printf("Dashboard properties save failed\n");
+
+        return false;
+    }
+
     printf(
-        "Dashboard renamed: [%lu] %s\n",
+        "Dashboard properties updated: [%lu] %s\n",
         static_cast<unsigned long>(id),
         dashboard->name.c_str()
     );
 
+    printf(
+        "Startup dashboard ID: %lu\n",
+        static_cast<unsigned long>(startup_dashboard_id)
+    );
+
     return true;
+}
+
+
+// =============================================
+// Rename dashboard
+// =============================================
+
+bool dashboard_library_rename(
+    DashboardId id,
+    const std::string &name
+)
+{
+    return dashboard_library_update_properties(
+        id,
+        name,
+        false
+    );
 }
 
 
@@ -162,7 +420,6 @@ bool dashboard_library_rename(
 
 bool dashboard_library_remove(DashboardId id)
 {
-    // Always retain at least one dashboard
     if (dashboards.size() <= 1)
     {
         return false;
@@ -172,23 +429,65 @@ bool dashboard_library_remove(DashboardId id)
          it != dashboards.end();
          ++it)
     {
-        if (it->id == id)
+        if (it->id != id)
         {
-            printf(
-                "Dashboard deleted: [%lu] %s\n",
-                static_cast<unsigned long>(id),
-                it->name.c_str()
+            continue;
+        }
+
+        DashboardId previous_startup_id =
+            startup_dashboard_id;
+
+        auto next = it;
+        ++next;
+
+        std::list<Dashboard> removed;
+
+        removed.splice(
+            removed.begin(),
+            dashboards,
+            it
+        );
+
+        // Assign another startup dashboard
+        // if the existing one was removed
+        if (startup_dashboard_id == id)
+        {
+            startup_dashboard_id =
+                dashboards.front().id;
+        }
+
+        if (!dashboard_library_save())
+        {
+            dashboards.splice(
+                next,
+                removed,
+                removed.begin()
             );
 
-            dashboards.erase(it);
+            startup_dashboard_id =
+                previous_startup_id;
 
-            return true;
+            printf("Dashboard deletion save failed\n");
+
+            return false;
         }
+
+        printf(
+            "Dashboard deleted: [%lu] %s\n",
+            static_cast<unsigned long>(id),
+            removed.front().name.c_str()
+        );
+
+        printf(
+            "Startup dashboard ID: %lu\n",
+            static_cast<unsigned long>(startup_dashboard_id)
+        );
+
+        return true;
     }
 
     return false;
 }
-
 
 // =============================================
 // Retrieve dashboard collection
