@@ -150,7 +150,7 @@ static uint64_t get_signal_timeout(
         case SignalId::O2_SENSOR_2_VOLTAGE:
         case SignalId::CVT_RATIO:
 
-            return 500;
+            return 1500;
 
 
         // =====================================
@@ -1932,4 +1932,10 @@ bool dashboard_manager_update_selected(
     );
 
     return true;
+}
+
+const std::vector<SignalId> &
+dashboard_manager_active_signals()
+{
+    return active_signals;
 }

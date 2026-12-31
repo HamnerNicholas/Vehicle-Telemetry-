@@ -3,7 +3,11 @@
 #include <cmath>
 #include "widget_format.hpp" 
 
+#include "widget_render_utils.hpp"
+
 static constexpr uint16_t HISTORY_POINTS = 60;
+
+static constexpr uint32_t GRAPH_SAMPLE_INTERVAL_MS = 100;
 
 LineGraphWidget line_graph_widget_create(
     lv_obj_t *parent,
@@ -52,7 +56,7 @@ LineGraphWidget line_graph_widget_create(
     widget.name_label =
         lv_label_create(widget.container);
 
-    lv_label_set_text(
+    widget_set_text_if_changed(
         widget.name_label, config.name.c_str()
     );
 
@@ -73,7 +77,7 @@ LineGraphWidget line_graph_widget_create(
     widget.value_label =
         lv_label_create(widget.container);
 
-    lv_label_set_text(widget.value_label, "N/A");
+    widget_set_text_if_changed(widget.value_label, "N/A");
 
     lv_obj_set_style_text_color(
         widget.value_label,
@@ -173,7 +177,7 @@ LineGraphWidget line_graph_widget_create(
         config.unit.c_str()
     );
 
-    lv_label_set_text(widget.range_label, buffer);
+    widget_set_text_if_changed(widget.range_label, buffer);
 
     lv_obj_set_style_text_color(
         widget.range_label,
@@ -236,6 +240,9 @@ void line_graph_widget_resize(
         widget.range_label,
         LV_ALIGN_BOTTOM_MID, 0, -6
     );
+
+    // Invalidate numerical rendering cache
+    widget.render_cache_initialized = false;
 }
 
 void line_graph_widget_set_value(
@@ -243,14 +250,94 @@ void line_graph_widget_set_value(
     float value
 )
 {
-    float range =
+    // =============================================
+    // Validate telemetry
+    // =============================================
+
+    const float range =
         widget.max_value - widget.min_value;
 
-    if (!std::isfinite(value) || range <= 0.0f)
-    {
-        lv_label_set_text(widget.value_label, "N/A");
+    const bool valid =
+        std::isfinite(value) &&
+        std::isfinite(range) &&
+        range > 0.0f;
 
-        // Missing sample creates a gap
+
+    // =============================================
+    // Numerical label rendering
+    // =============================================
+
+    const bool label_changed =
+        !widget.render_cache_initialized ||
+        valid != widget.last_sample_valid ||
+        (valid &&
+            (value != widget.last_rendered_value ||
+             widget.decimal_places !=
+                 widget.last_rendered_decimals));
+
+
+    if (label_changed)
+    {
+        if (!valid)
+        {
+            widget_set_text_if_changed(
+                widget.value_label,
+                "N/A"
+            );
+        }
+        else
+        {
+            char value_text[64];
+
+            format_widget_value(
+                value_text,
+                sizeof(value_text),
+                value,
+                widget.decimal_places
+            );
+
+            widget_set_text_if_changed(
+                widget.value_label,
+                value_text
+            );
+        }
+
+        // Update rendering cache
+        widget.render_cache_initialized = true;
+
+        widget.last_sample_valid = valid;
+
+        widget.last_rendered_value = value;
+
+        widget.last_rendered_decimals =
+            widget.decimal_places;
+    }
+
+
+    // =============================================
+    // Independent chart sampling interval
+    // =============================================
+
+    const uint32_t now = lv_tick_get();
+
+    if (widget.graph_sample_initialized &&
+        lv_tick_elaps(widget.last_graph_sample_tick) <
+            GRAPH_SAMPLE_INTERVAL_MS)
+    {
+        return;
+    }
+
+    widget.graph_sample_initialized = true;
+
+    widget.last_graph_sample_tick = now;
+
+
+    // =============================================
+    // Handle missing chart samples
+    // =============================================
+
+    if (!valid)
+    {
         lv_chart_set_next_value(
             widget.chart,
             widget.series,
@@ -259,6 +346,11 @@ void line_graph_widget_set_value(
 
         return;
     }
+
+
+    // =============================================
+    // Normalize chart sample
+    // =============================================
 
     float normalized =
         (value - widget.min_value) / range;
@@ -269,27 +361,16 @@ void line_graph_widget_set_value(
     if (normalized > 1.0f)
         normalized = 1.0f;
 
-    // Append new sample
+
+    // =============================================
+    // Append chart sample
+    // =============================================
+
     lv_chart_set_next_value(
         widget.chart,
         widget.series,
         static_cast<lv_coord_t>(
             normalized * 1000.0f
         )
-    );
-
-    // Update latest value
-    char value_text[64];
-
-    format_widget_value(
-        value_text,
-        sizeof(value_text),
-        value,
-        widget.decimal_places
-    );
-
-    lv_label_set_text(
-        widget.value_label,
-        value_text
     );
 }

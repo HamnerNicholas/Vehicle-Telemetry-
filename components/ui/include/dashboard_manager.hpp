@@ -5,6 +5,9 @@
 
 #include <cstddef>
 
+#include <vector>
+#include "telemetry_types.hpp"
+
 static constexpr std::size_t DASHBOARD_NO_SELECTION =
     static_cast<std::size_t>(-1);
 
@@ -61,3 +64,7 @@ bool dashboard_manager_delete_selected();
 bool dashboard_manager_update_selected(
     const Widget &config
 );
+
+const std::vector<SignalId> &
+dashboard_manager_active_signals();
+

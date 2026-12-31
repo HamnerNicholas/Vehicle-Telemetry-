@@ -38,6 +38,8 @@ static std::vector<ManagedWidget> active_widgets;
 // Unique instance ID counter
 static WidgetId next_widget_id = 1;
 
+// Enable visibility-aware widget updates
+static constexpr bool OPTIMIZE_OFFSCREEN_WIDGETS = true;
 
 // =============================================
 // Internal helper functions
@@ -219,11 +221,94 @@ std::size_t widget_manager_update(
 
     for (auto &widget : active_widgets)
     {
+        // =========================================
         // Ignore unrelated widgets
+        // =========================================
+
         if (widget.signal_id != signal_id)
         {
             continue;
         }
+
+
+        // =========================================
+        // Visibility-aware updates
+        // =========================================
+
+        if (OPTIMIZE_OFFSCREEN_WIDGETS)
+        {
+            const bool preserve_history =
+                widget.gauge_type ==
+                    GaugeType::LINE_GRAPH;
+
+            const bool invalid_sample =
+                !std::isfinite(value) ||
+                (widget.gauge_type == GaugeType::STATUS &&
+                 value < 0.0f);
+
+            // Always preserve graph history and
+            // propagate invalid telemetry.
+
+            if (!preserve_history && !invalid_sample)
+            {
+                lv_obj_t *container =
+                    get_container(widget);
+
+                if (container == nullptr)
+                {
+                    continue;
+                }
+
+                if (!lv_obj_is_visible(container))
+                {
+                    switch (widget.gauge_type)
+                    {
+                        case GaugeType::CIRCULAR:
+
+                            circular_widget_suspend_animation(
+                                std::get<CircularWidget>(
+                                    widget.renderer
+                                )
+                            );
+
+                            break;
+
+
+                        case GaugeType::HORIZONTAL_BAR:
+
+                            horizontal_bar_widget_suspend_animation(
+                                std::get<HorizontalBarWidget>(
+                                    widget.renderer
+                                )
+                            );
+
+                            break;
+
+
+                        case GaugeType::VERTICAL_BAR:
+
+                            vertical_bar_widget_suspend_animation(
+                                std::get<VerticalBarWidget>(
+                                    widget.renderer
+                                )
+                            );
+
+                            break;
+
+
+                        default:
+                            break;
+                    }
+
+                    continue;
+                }
+            }
+        }
+
+
+        // =========================================
+        // Dispatch to appropriate renderer
+        // =========================================
 
         std::visit(
             [value](auto &renderer)
@@ -236,19 +321,9 @@ std::size_t widget_manager_update(
                     std::is_same_v<T, NumericWidget>
                 )
                 {
-                    if (!std::isfinite(value))
-                    {
-                        lv_label_set_text(
-                            renderer.value_label,
-                            "N/A"
-                        );
-                    }
-                    else
-                    {
-                        numeric_widget_set_value(
-                            renderer, value
-                        );
-                    }
+                    numeric_widget_set_value(
+                        renderer, value
+                    );
                 }
                 else if constexpr (
                     std::is_same_v<T, CircularWidget>
@@ -294,7 +369,7 @@ std::size_t widget_manager_update(
             widget.renderer
         );
 
-        updated++;
+        updated++;  
     }
 
     return updated;

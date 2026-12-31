@@ -3,6 +3,8 @@
 #include <cmath>
 #include "widget_format.hpp" 
 
+#include "widget_render_utils.hpp"
+
 VerticalBarWidget vertical_bar_widget_create(
     lv_obj_t *parent,
     const Widget &config,
@@ -50,7 +52,7 @@ VerticalBarWidget vertical_bar_widget_create(
     widget.name_label =
         lv_label_create(widget.container);
 
-    lv_label_set_text(
+    widget_set_text_if_changed(
         widget.name_label, config.name.c_str()
     );
 
@@ -109,7 +111,7 @@ VerticalBarWidget vertical_bar_widget_create(
     widget.value_label =
         lv_label_create(widget.container);
 
-    lv_label_set_text(widget.value_label, "N/A");
+    widget_set_text_if_changed(widget.value_label, "N/A");
 
     lv_obj_set_style_text_color(
         widget.value_label,
@@ -131,7 +133,7 @@ VerticalBarWidget vertical_bar_widget_create(
         config.unit.c_str()
     );
 
-    lv_label_set_text(widget.min_label, buffer);
+    widget_set_text_if_changed(widget.min_label, buffer);
 
     std::snprintf(
         buffer, sizeof(buffer), "%.0f%s",
@@ -139,7 +141,7 @@ VerticalBarWidget vertical_bar_widget_create(
         config.unit.c_str()
     );
 
-    lv_label_set_text(widget.max_label, buffer);
+    widget_set_text_if_changed(widget.max_label, buffer);
 
     lv_obj_set_style_text_color(
         widget.min_label,
@@ -221,6 +223,9 @@ void vertical_bar_widget_resize(
         widget.min_label,
         LV_ALIGN_BOTTOM_LEFT, label_x, -12
     );
+
+    // Invalidate rendering cache after resizing
+    widget.render_cache_initialized = false;
 }
 
 void vertical_bar_widget_set_value(
@@ -228,15 +233,97 @@ void vertical_bar_widget_set_value(
     float value
 )
 {
-    float range =
+    // =============================================
+    // Validate measurement and range
+    // =============================================
+
+    const float range =
         widget.max_value - widget.min_value;
 
-    if (!std::isfinite(value) || range <= 0.0f)
+    const bool valid =
+        std::isfinite(value) &&
+        std::isfinite(range) &&
+        range > 0.0f;
+
+
+    // =============================================
+    // Skip redundant rendering
+    // =============================================
+
+    if (widget.render_cache_initialized)
     {
-        lv_bar_set_value(widget.bar, 0, LV_ANIM_OFF);
-        lv_label_set_text(widget.value_label, "N/A");
+        // Already displaying invalid telemetry
+        if (!valid && !widget.last_sample_valid)
+        {
+            return;
+        }
+
+        // Measurement and configuration unchanged
+        if (valid &&
+            widget.last_sample_valid &&
+            value == widget.last_rendered_value &&
+            widget.min_value ==
+                widget.last_rendered_min &&
+            widget.max_value ==
+                widget.last_rendered_max &&
+            widget.decimal_places ==
+                widget.last_rendered_decimals)
+        {
+            return;
+        }
+    }
+
+
+    // =============================================
+    // Update rendering cache
+    // =============================================
+
+    widget.render_cache_initialized = true;
+
+    widget.last_sample_valid = valid;
+
+    widget.last_rendered_value = value;
+
+    widget.last_rendered_min = widget.min_value;
+    widget.last_rendered_max = widget.max_value;
+
+    widget.last_rendered_decimals =
+        widget.decimal_places;
+
+
+    // =============================================
+    // Handle invalid telemetry
+    // =============================================
+
+    if (!valid)
+    {
+        // Cancel active interpolation.
+
+        bar_animation_cancel(
+            widget.bar,
+            widget.bar_animation
+        );
+
+        // Immediately reset the indicator.
+
+        lv_bar_set_value(
+            widget.bar,
+            0,
+            LV_ANIM_OFF
+        );
+
+        widget_set_text_if_changed(
+            widget.value_label,
+            "N/A"
+        );
+
         return;
     }
+
+
+    // =============================================
+    // Normalize to internal bar range
+    // =============================================
 
     float normalized =
         (value - widget.min_value) / range;
@@ -247,11 +334,28 @@ void vertical_bar_widget_set_value(
     if (normalized > 1.0f)
         normalized = 1.0f;
 
-    lv_bar_set_value(
+
+    // =============================================
+    // Update bar indicator
+    // =============================================
+
+    const int32_t bar_value =
+        static_cast<int32_t>(
+            normalized * 1000.0f
+        );
+
+    // Update interpolated indicator.
+
+    bar_animation_set_target(
         widget.bar,
-        static_cast<int32_t>(normalized * 1000.0f),
-        LV_ANIM_OFF
+        widget.bar_animation,
+        bar_value
     );
+
+
+    // =============================================
+    // Format and display measurement
+    // =============================================
 
     char value_text[64];
 
@@ -262,8 +366,20 @@ void vertical_bar_widget_set_value(
         widget.decimal_places
     );
 
-    lv_label_set_text(
+    widget_set_text_if_changed(
         widget.value_label,
         value_text
     );
+}
+
+void vertical_bar_widget_suspend_animation(
+    VerticalBarWidget &widget
+)
+{
+    bar_animation_cancel(
+        widget.bar,
+        widget.bar_animation
+    );
+
+    widget.render_cache_initialized = false;
 }

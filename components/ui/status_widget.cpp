@@ -1,6 +1,8 @@
 #include "status_widget.hpp"
 #include <cmath>
 
+#include "widget_render_utils.hpp"
+
 StatusWidget status_widget_create(
     lv_obj_t *parent,
     const Widget &config,
@@ -44,7 +46,7 @@ StatusWidget status_widget_create(
     widget.name_label =
         lv_label_create(widget.container);
 
-    lv_label_set_text(
+    widget_set_text_if_changed(
         widget.name_label, config.name.c_str()
     );
 
@@ -93,7 +95,7 @@ StatusWidget status_widget_create(
     widget.status_label =
         lv_label_create(widget.container);
 
-    lv_label_set_text(widget.status_label, "N/A");
+    widget_set_text_if_changed(widget.status_label, "N/A");
 
     lv_obj_set_style_text_color(
         widget.status_label,
@@ -160,6 +162,10 @@ void status_widget_resize(
         widget.status_label,
         LV_ALIGN_BOTTOM_MID, 0, -12
     );
+
+    // Invalidate rendering cache after resizing
+    widget.last_rendered_state =
+        StatusWidget::RenderState::UNINITIALIZED;
 }
 
 void status_widget_set_value(
@@ -167,36 +173,92 @@ void status_widget_set_value(
     float value
 )
 {
+    using RenderState = StatusWidget::RenderState;
+
+    RenderState state;
+
     uint32_t indicator_color;
     const char *status_text;
 
+
+    // =============================================
+    // Determine current status
+    // =============================================
+
     if (!std::isfinite(value) || value < 0.0f)
     {
+        state = RenderState::UNAVAILABLE;
+
         indicator_color = 0x475569;
         status_text = "N/A";
     }
     else if (value > 0.0f)
     {
+        state = RenderState::ON;
+
         indicator_color = widget.accent_color;
         status_text = "ON";
     }
     else
     {
+        state = RenderState::OFF;
+
         indicator_color = 0x64748B;
         status_text = "OFF";
     }
 
-    lv_obj_set_style_bg_color(
-        widget.indicator,
-        lv_color_hex(indicator_color), 0
-    );
 
-    lv_obj_set_style_text_color(
+    // =============================================
+    // Skip redundant rendering
+    // =============================================
+
+    if (state == widget.last_rendered_state &&
+        indicator_color == widget.last_rendered_color)
+    {
+        return;
+    }
+
+
+    // =============================================
+    // Update colors only when necessary
+    // =============================================
+
+    if (widget.last_rendered_state ==
+            RenderState::UNINITIALIZED ||
+        indicator_color != widget.last_rendered_color)
+    {
+        const lv_color_t color =
+            lv_color_hex(indicator_color);
+
+        lv_obj_set_style_bg_color(
+            widget.indicator,
+            color,
+            0
+        );
+
+        lv_obj_set_style_text_color(
+            widget.status_label,
+            color,
+            0
+        );
+    }
+
+
+    // =============================================
+    // Update status label
+    // =============================================
+
+    widget_set_text_if_changed(
         widget.status_label,
-        lv_color_hex(indicator_color), 0
+        status_text
     );
 
-    lv_label_set_text(
-        widget.status_label, status_text
-    );
+
+    // =============================================
+    // Update rendering cache
+    // =============================================
+
+    widget.last_rendered_state = state;
+
+    widget.last_rendered_color = indicator_color;
 }

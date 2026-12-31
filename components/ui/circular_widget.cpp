@@ -3,6 +3,140 @@
 #include <cmath>
 #include "widget_format.hpp" 
 
+#include "widget_render_utils.hpp"
+
+// =============================================
+// Arc animation configuration
+// =============================================
+
+static constexpr bool ENABLE_ARC_INTERPOLATION = true;
+
+static constexpr uint32_t ARC_ANIMATION_MS = 80;
+
+
+// =============================================
+// LVGL animation callback
+// =============================================
+
+static void circular_arc_anim_cb(
+    void *object,
+    int32_t value
+)
+{
+    lv_obj_t *arc =
+        static_cast<lv_obj_t *>(object);
+
+    lv_arc_set_value(
+        arc,
+        static_cast<int16_t>(value)
+    );
+}
+
+// =============================================
+// Update the arc animation target
+// =============================================
+
+static void circular_widget_set_arc_target(
+    CircularWidget &widget,
+    int16_t target
+)
+{
+    // Avoid restarting an animation when the
+    // requested target has not changed.
+
+    if (widget.arc_target_initialized &&
+        target == widget.last_arc_target)
+    {
+        return;
+    }
+
+
+    // First valid measurement: update immediately.
+
+    if (!widget.arc_target_initialized ||
+        !ENABLE_ARC_INTERPOLATION)
+    {
+        lv_anim_del(
+            widget.arc,
+            circular_arc_anim_cb
+        );
+
+        lv_arc_set_value(widget.arc, target);
+
+        widget.last_arc_target = target;
+
+        widget.arc_target_initialized = true;
+
+        return;
+    }
+
+
+    // Obtain the current interpolated position.
+
+    const int16_t current =
+        lv_arc_get_value(widget.arc);
+
+
+    // Cancel any previous animation.
+
+    lv_anim_del(
+        widget.arc,
+        circular_arc_anim_cb
+    );
+
+    widget.last_arc_target = target;
+
+
+    // No animation required.
+
+    if (current == target)
+    {
+        return;
+    }
+
+
+    // Configure a new animation.
+
+    lv_anim_t animation;
+
+    lv_anim_init(&animation);
+
+    lv_anim_set_var(
+        &animation,
+        widget.arc
+    );
+
+    lv_anim_set_exec_cb(
+        &animation,
+        circular_arc_anim_cb
+    );
+
+    lv_anim_set_values(
+        &animation,
+        current,
+        target
+    );
+
+    lv_anim_set_time(
+        &animation,
+        ARC_ANIMATION_MS
+    );
+
+    lv_anim_set_path_cb(
+        &animation,
+        lv_anim_path_linear
+    );
+
+
+    // Start interpolation.
+    // Fall back to an immediate update if allocation fails.
+
+    if (lv_anim_start(&animation) == nullptr)
+    {
+        lv_arc_set_value(widget.arc, target);
+    }
+}
+
 CircularWidget circular_widget_create(
     lv_obj_t *parent,
     const Widget &config,
@@ -16,6 +150,8 @@ CircularWidget circular_widget_create(
     widget.max_value = config.max_value;
 
     widget.decimal_places = config.decimal_places;
+
+
 
     // Container
     widget.container = lv_obj_create(parent);
@@ -84,7 +220,7 @@ CircularWidget circular_widget_create(
     widget.name_label =
         lv_label_create(widget.container);
 
-    lv_label_set_text(
+    widget_set_text_if_changed(
         widget.name_label, config.name.c_str()
     );
 
@@ -106,7 +242,7 @@ CircularWidget circular_widget_create(
     widget.value_label =
         lv_label_create(widget.container);
 
-    lv_label_set_text(widget.value_label, "N/A");
+    widget_set_text_if_changed(widget.value_label, "N/A");
 
     lv_obj_set_style_text_color(
         widget.value_label,
@@ -118,7 +254,7 @@ CircularWidget circular_widget_create(
     widget.unit_label =
         lv_label_create(widget.container);
 
-    lv_label_set_text(
+    widget_set_text_if_changed(
         widget.unit_label, config.unit.c_str()
     );
 
@@ -194,19 +330,30 @@ void circular_widget_resize(
         widget.value_label, font, 0
     );
 
-    lv_obj_align_to(
+    // Calculate the arc center relative
+    // to the widget container.
+
+    const lv_coord_t arc_center_y =
+        (height - diameter) / 2 - 6;
+
+    // Value label
+    lv_obj_align(
         widget.value_label,
-        widget.arc,
         LV_ALIGN_CENTER,
-        0, -8
+        0,
+        arc_center_y - 8
     );
 
-    lv_obj_align_to(
+    // Unit label
+    lv_obj_align(
         widget.unit_label,
-        widget.arc,
         LV_ALIGN_CENTER,
-        0, 22
+        0,
+        arc_center_y + 22
     );
+
+    // Force a refresh following layout changes
+    widget.render_cache_initialized = false;
 }
 
 void circular_widget_set_value(
@@ -214,16 +361,96 @@ void circular_widget_set_value(
     float value
 )
 {
-    float range = widget.max_value - widget.min_value;
+    // =============================================
+    // Validate measurement and range
+    // =============================================
 
-    if (!std::isfinite(value) || range <= 0.0f)
+    const float range =
+        widget.max_value - widget.min_value;
+
+    const bool valid =
+        std::isfinite(value) &&
+        std::isfinite(range) &&
+        range > 0.0f;
+
+
+    // =============================================
+    // Skip redundant rendering
+    // =============================================
+
+    if (widget.render_cache_initialized)
     {
+        // Already displaying invalid telemetry
+        if (!valid && !widget.last_sample_valid)
+        {
+            return;
+        }
+
+        // Measurement and configuration unchanged
+        if (valid &&
+            widget.last_sample_valid &&
+            value == widget.last_rendered_value &&
+            widget.min_value ==
+                widget.last_rendered_min &&
+            widget.max_value ==
+                widget.last_rendered_max &&
+            widget.decimal_places ==
+                widget.last_rendered_decimals)
+        {
+            return;
+        }
+    }
+
+
+    // =============================================
+    // Update rendering cache
+    // =============================================
+
+    widget.render_cache_initialized = true;
+
+    widget.last_sample_valid = valid;
+
+    widget.last_rendered_value = value;
+
+    widget.last_rendered_min = widget.min_value;
+    widget.last_rendered_max = widget.max_value;
+
+    widget.last_rendered_decimals =
+        widget.decimal_places;
+
+
+    // =============================================
+    // Handle invalid telemetry
+    // =============================================
+
+    if (!valid)
+    {
+        // Stop any active interpolation.
+
+        lv_anim_del(
+            widget.arc,
+            circular_arc_anim_cb
+        );
+
+        // Reset the graphical indicator immediately.
+
         lv_arc_set_value(widget.arc, 0);
-        lv_label_set_text(widget.value_label, "N/A");
+
+        widget.arc_target_initialized = false;
+
+        widget_set_text_if_changed(
+            widget.value_label,
+            "N/A"
+        );
+
         return;
     }
 
-    // Normalize telemetry to the arc range
+
+    // =============================================
+    // Normalize telemetry
+    // =============================================
+
     float normalized =
         (value - widget.min_value) / range;
 
@@ -233,12 +460,27 @@ void circular_widget_set_value(
     if (normalized > 1.0f)
         normalized = 1.0f;
 
-    lv_arc_set_value(
-        widget.arc,
-        static_cast<int16_t>(normalized * 1000.0f)
+
+    // =============================================
+    // Update arc
+    // =============================================
+
+    const int16_t arc_value =
+        static_cast<int16_t>(
+            normalized * 1000.0f
+        );
+
+    // Update interpolated graphical indicator
+    circular_widget_set_arc_target(
+        widget,
+        arc_value
     );
 
-    // Update displayed value
+
+    // =============================================
+    // Update numerical label
+    // =============================================
+
     char buffer[64];
 
     format_widget_value(
@@ -248,5 +490,25 @@ void circular_widget_set_value(
         widget.decimal_places
     );
 
-    lv_label_set_text(widget.value_label, buffer);
+    widget_set_text_if_changed(
+        widget.value_label,
+        buffer
+    );
+}
+
+void circular_widget_suspend_animation(
+    CircularWidget &widget
+)
+{
+    if (widget.arc_target_initialized)
+    {
+        lv_anim_del(
+            widget.arc,
+            circular_arc_anim_cb
+        );
+    }
+
+    widget.arc_target_initialized = false;
+
+    widget.render_cache_initialized = false;
 }

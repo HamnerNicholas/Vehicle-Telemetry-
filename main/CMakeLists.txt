@@ -15,4 +15,5 @@ idf_component_register(
         telemetry_simulator
         sd_card
         dashboard_storage
+        obd_telemetry
 )

@@ -12,6 +12,21 @@ struct StatusWidget
     lv_obj_t *status_label;
 
     uint32_t accent_color;
+
+    // Possible rendered states
+    enum class RenderState : uint8_t
+    {
+        UNINITIALIZED,
+        UNAVAILABLE,
+        OFF,
+        ON
+    };
+
+    // Rendering cache
+    RenderState last_rendered_state =
+        RenderState::UNINITIALIZED;
+
+    uint32_t last_rendered_color = 0;
 };
 
 StatusWidget status_widget_create(

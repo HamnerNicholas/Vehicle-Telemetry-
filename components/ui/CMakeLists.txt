@@ -16,4 +16,5 @@ idf_component_register(
         widgets
         telemetry
         dashboard_library
+        obd_telemetry
 )

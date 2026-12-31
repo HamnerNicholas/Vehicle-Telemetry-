@@ -2,6 +2,10 @@
 #include <cstdio>
 #include "widget_format.hpp" 
 
+#include "widget_render_utils.hpp"
+
+#include <cmath>
+
 NumericWidget numeric_widget_create(
     lv_obj_t *parent,
     const Widget &config,
@@ -46,7 +50,7 @@ NumericWidget numeric_widget_create(
     widget.name_label =
         lv_label_create(widget.container);
 
-    lv_label_set_text(
+    widget_set_text_if_changed(
         widget.name_label, config.name.c_str()
     );
 
@@ -68,7 +72,7 @@ NumericWidget numeric_widget_create(
     widget.value_label =
         lv_label_create(widget.container);
 
-    lv_label_set_text(widget.value_label, "N/A");
+    widget_set_text_if_changed(widget.value_label, "N/A");
 
     lv_obj_set_style_text_color(
         widget.value_label,
@@ -80,7 +84,7 @@ NumericWidget numeric_widget_create(
     widget.unit_label =
         lv_label_create(widget.container);
 
-    lv_label_set_text(
+    widget_set_text_if_changed(
         widget.unit_label, config.unit.c_str()
     );
 
@@ -146,6 +150,9 @@ void numeric_widget_resize(
         LV_ALIGN_BOTTOM_MID,
         0, -padding
     );
+
+    // Force refresh after layout changes
+    widget.render_cache_initialized = false;
 }
 
 void numeric_widget_set_value(
@@ -153,6 +160,66 @@ void numeric_widget_set_value(
     float value
 )
 {
+    const bool valid = std::isfinite(value);
+
+
+    // =============================================
+    // Skip redundant rendering
+    // =============================================
+
+    if (widget.render_cache_initialized)
+    {
+        // Already displaying N/A
+        if (!valid && !widget.last_sample_valid)
+        {
+            return;
+        }
+
+        // Measurement and precision unchanged
+        if (valid &&
+            widget.last_sample_valid &&
+            value == widget.last_rendered_value &&
+            widget.decimal_places ==
+                widget.last_rendered_decimals)
+        {
+            return;
+        }
+    }
+
+
+    // =============================================
+    // Update rendering cache
+    // =============================================
+
+    widget.render_cache_initialized = true;
+
+    widget.last_sample_valid = valid;
+
+    widget.last_rendered_value = value;
+
+    widget.last_rendered_decimals =
+        widget.decimal_places;
+
+
+    // =============================================
+    // Handle invalid telemetry
+    // =============================================
+
+    if (!valid)
+    {
+        widget_set_text_if_changed(
+            widget.value_label,
+            "N/A"
+        );
+
+        return;
+    }
+
+
+    // =============================================
+    // Format and display measurement
+    // =============================================
+
     char value_text[64];
 
     format_widget_value(
@@ -162,7 +229,7 @@ void numeric_widget_set_value(
         widget.decimal_places
     );
 
-    lv_label_set_text(
+    widget_set_text_if_changed(
         widget.value_label,
         value_text
     );

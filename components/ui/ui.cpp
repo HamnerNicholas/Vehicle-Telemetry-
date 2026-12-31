@@ -16,6 +16,9 @@
 #include "dashboard_library.hpp"
 
 #include <vector>
+
+#include "obd_telemetry.hpp"
+
 // =============================================
 // UI state
 // =============================================
@@ -60,6 +63,11 @@ static std::vector<DashboardWidget> edit_backup;
 
 static DashboardId editing_dashboard_id =
     INVALID_DASHBOARD_ID;
+
+static lv_obj_t *obd_button = nullptr;
+
+static lv_obj_t *obd_button_label = nullptr;
+
 
 // =============================================
 // Widget settings menu state
@@ -229,6 +237,123 @@ struct WidgetMenuUI
 
 static WidgetMenuUI widget_menu;
 
+static void obd_button_cb(lv_event_t *)
+{
+    ObdTelemetryState state =
+        obd_telemetry_get_state();
+
+    switch (state)
+    {
+        case ObdTelemetryState::IDLE:
+
+            obd_telemetry_start();
+
+            break;
+
+        case ObdTelemetryState::DISCOVERING:
+        case ObdTelemetryState::LIVE:
+
+            obd_telemetry_stop();
+
+            break;
+
+        default:
+            break;
+    }
+}
+
+static void refresh_obd_button()
+{
+    if (obd_button == nullptr ||
+        obd_button_label == nullptr)
+    {
+        return;
+    }
+
+    ObdTelemetryState state =
+        obd_telemetry_get_state();
+
+    static ObdTelemetryState previous_state =
+        ObdTelemetryState::IDLE;
+
+    if (state == previous_state)
+    {
+        return;
+    }
+
+    previous_state = state;
+
+    const char *text = "DISCOVER";
+
+    uint32_t color = 0x2563EB;
+
+    switch (state)
+    {
+        case ObdTelemetryState::IDLE:
+
+            break;
+
+        case ObdTelemetryState::DISCOVERING:
+
+            text = "SCAN";
+
+            color = 0xD97706;
+
+            break;
+
+        case ObdTelemetryState::LIVE:
+
+            text =
+                obd_telemetry_discovery_partial()
+                    ? "PARTIAL"
+                    : "LIVE";
+
+            color =
+                obd_telemetry_discovery_partial()
+                    ? 0xD97706
+                    : 0x16A34A;
+
+            break;
+
+        case ObdTelemetryState::STOPPED:
+
+            text = "OFF";
+
+            color = 0x64748B;
+
+            lv_obj_add_state(
+                obd_button,
+                LV_STATE_DISABLED
+            );
+
+            break;
+
+        case ObdTelemetryState::FAULT:
+
+            text = obd_telemetry_get_fault_text();
+
+            color = 0xB91C1C;
+
+            lv_obj_add_state(
+                obd_button,
+                LV_STATE_DISABLED
+            );
+
+            break;
+    }
+
+    lv_label_set_text(
+        obd_button_label,
+        text
+    );
+
+    lv_obj_set_style_bg_color(
+        obd_button,
+        lv_color_hex(color),
+        LV_PART_MAIN
+    );
+}
+
 // =============================================
 // UI refresh timer
 // =============================================
@@ -236,13 +361,9 @@ static WidgetMenuUI widget_menu;
 static void ui_refresh_cb(lv_timer_t *)
 {
     dashboard_manager_refresh();
+
+    refresh_obd_button();
 }
-
-
-// =============================================
-// Dashboard switching
-// =============================================
-
 // =============================================
 // Display selected dashboard
 // =============================================
@@ -4309,24 +4430,65 @@ void ui_init()
 
     
 
-    // Simulation mode indicator
-    lv_obj_t *mode_label = lv_label_create(header);
+    // =============================================
+    // OBD connection control
+    // =============================================
 
-    lv_label_set_text(
-        mode_label,
-        "SIM MODE"
-    );
+    obd_button = lv_btn_create(header);
 
-    lv_obj_set_style_text_color(
-        mode_label,
-        lv_color_hex(0xFACC15),
-        0
+    lv_obj_set_size(
+        obd_button,
+        78, 28
     );
 
     lv_obj_align(
-        mode_label,
+        obd_button,
         LV_ALIGN_RIGHT_MID,
-        -74, 0
+        -72, 0
+    );
+
+    lv_obj_set_style_bg_color(
+        obd_button,
+        lv_color_hex(0x2563EB),
+        0
+    );
+
+    lv_obj_set_style_radius(
+        obd_button,
+        5, 0
+    );
+
+    lv_obj_set_style_pad_all(
+        obd_button,
+        0, 0
+    );
+
+    lv_obj_set_style_shadow_width(
+        obd_button,
+        0, 0
+    );
+
+    obd_button_label =
+        lv_label_create(obd_button);
+
+    lv_label_set_text(
+        obd_button_label,
+        "DISCOVER"
+    );
+
+    lv_obj_set_style_text_color(
+        obd_button_label,
+        lv_color_hex(0xFFFFFF),
+        0
+    );
+
+    lv_obj_center(obd_button_label);
+
+    lv_obj_add_event_cb(
+        obd_button,
+        obd_button_cb,
+        LV_EVENT_CLICKED,
+        nullptr
     );
 
     // =========================================
@@ -4708,6 +4870,23 @@ void ui_init()
             }
         }
     }
+
+    // Temporary display performance test mode
+    lv_label_set_text(
+        obd_button_label,
+        "SIM"
+    );
+
+    lv_obj_set_style_bg_color(
+        obd_button,
+        lv_color_hex(0xD97706),
+        0
+    );
+
+    lv_obj_clear_flag(
+        obd_button,
+        LV_OBJ_FLAG_CLICKABLE
+    );
 
     // =========================================
     // Start graphical refresh timer

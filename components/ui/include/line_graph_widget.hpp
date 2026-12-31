@@ -19,6 +19,19 @@ struct LineGraphWidget
 
     std::string unit;
     uint8_t decimal_places = 0;
+
+    // Numerical label rendering cache
+    bool render_cache_initialized = false;
+    bool last_sample_valid = false;
+
+    float last_rendered_value = 0.0f;
+
+    uint8_t last_rendered_decimals = 0;
+
+    // Independent chart sampling timer
+    bool graph_sample_initialized = false;
+
+    uint32_t last_graph_sample_tick = 0;
 };
 
 LineGraphWidget line_graph_widget_create(

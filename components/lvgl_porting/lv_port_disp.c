@@ -14,6 +14,8 @@
 #include "disp_driver.h"
 #include <stdbool.h>
 
+#include "esp_attr.h"
+
 /*********************
  *      DEFINES
  *********************/
@@ -26,6 +28,12 @@
     #warning Please define or replace the macro MY_DISP_HOR_RES with the actual screen height, default value 240 is used for now.
     #define MY_DISP_VER_RES    480
 #endif
+
+// Display draw buffer configuration
+#define DISP_BUFFER_ROWS    40
+
+#define DISP_BUFFER_PIXELS \
+    (MY_DISP_HOR_RES * DISP_BUFFER_ROWS)
 
 /**********************
  *      TYPEDEFS
@@ -89,12 +97,18 @@ void lv_port_disp_init(void)
     //static lv_color_t buf_1[MY_DISP_HOR_RES * 10];                          /*A buffer for 10 rows*/
     //lv_disp_draw_buf_init(&draw_buf_dsc_1, buf_1, NULL, MY_DISP_HOR_RES * 10);   /*Initialize the display buffer*/
 
-    /* Example for 2) */
+    /* Double-buffered DMA rendering */
     static lv_disp_draw_buf_t draw_buf_dsc_2;
-    static lv_color_t buf_2_1[MY_DISP_HOR_RES * 10];                        /*A buffer for 10 rows*/
-    static lv_color_t buf_2_2[MY_DISP_HOR_RES * 10];                        /*An other buffer for 10 rows*/
-    lv_disp_draw_buf_init(&draw_buf_dsc_2, buf_2_1, buf_2_2, MY_DISP_HOR_RES * 10);   /*Initialize the display buffer*/
 
+    DMA_ATTR static lv_color_t buf_2_1[DISP_BUFFER_PIXELS];
+    DMA_ATTR static lv_color_t buf_2_2[DISP_BUFFER_PIXELS];
+
+    lv_disp_draw_buf_init(
+        &draw_buf_dsc_2,
+        buf_2_1,
+        buf_2_2,
+        DISP_BUFFER_PIXELS
+    );
     /* Example for 3) also set disp_drv.full_refresh = 1 below*/
     //static lv_disp_draw_buf_t draw_buf_dsc_3;
     //static lv_color_t buf_3_1[MY_DISP_HOR_RES * MY_DISP_VER_RES];            /*A screen sized buffer*/

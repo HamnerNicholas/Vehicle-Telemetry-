@@ -379,6 +379,21 @@ void obd_driver_poll()
         process_response(message);
     }
 
+    // =============================================
+    // Complete physical requests immediately
+    // =============================================
+
+    if (current_result.status == ObdStatus::WAITING &&
+        current_result.request_id != OBD_FUNCTIONAL_ID &&
+        current_result.tx_acknowledged &&
+        current_result.response_count == 1 &&
+        !current_result.responses[0].negative)
+    {
+        current_result.status = ObdStatus::COMPLETE;
+
+        return;
+    }
+
 
     // =========================================
     // Complete response collection window
