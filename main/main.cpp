@@ -1,4 +1,4 @@
-#include <cstdio>
+#include <stdio.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -7,13 +7,17 @@
 #include "esp_err.h"
 
 #include "lvgl.h"
-
 #include "ui.hpp"
+
 #include "telemetry_manager.hpp"
 #include "telemetry_simulator.hpp"
 
 #include "sd_card.hpp"
+
 #include "dashboard_storage.hpp"
+
+#include "obd_telemetry.hpp"
+#include "dashboard_manager.hpp"
 
 extern "C"
 {
@@ -23,108 +27,117 @@ extern "C"
 
 
 // =============================================
-// LVGL tick callback
+// LVGL tick timer
 // =============================================
 
-static void lv_tick_cb(void *)
+static void inc_lvgl_tick(void *arg)
 {
     lv_tick_inc(10);
 }
 
 
 // =============================================
-// Display performance test
+// Application entry point
 // =============================================
 
-extern "C" void app_main()
+extern "C" void app_main(void)
 {
-    printf("\n");
-    printf("================================\n");
-    printf("Vehicle Telemetry\n");
-    printf("Display Performance Test\n");
-    printf("================================\n");
+    printf("Vehicle Telemetry Monitor\n");
+    printf("Firmware Version: 0.1.0\n");
 
-
-    // =========================================
-    // Initialize persistent storage
-    // =========================================
-
-    sd_card_mount();
-
-    dashboard_storage_init();
-
-
-    // =========================================
     // Initialize LVGL
-    // =========================================
-
     lv_init();
 
-    lv_port_disp_init();
+    // =============================================
+    // Initialize persistent storage
+    // =============================================
 
+    esp_err_t sd_result = sd_card_mount();
+
+    if (sd_result == ESP_OK)
+    {
+        printf("SD card initialization: PASS\n");
+
+        bool storage_test = sd_card_test();
+
+        printf(
+            "SD card storage test: %s\n",
+            storage_test ? "PASS" : "FAIL"
+            );
+        if (dashboard_storage_test())
+        {
+            printf("Dashboard persistence test: PASS\n");
+        }
+        else
+        {
+            printf("Dashboard persistence test: FAIL\n");
+        }
+
+        // =============================================
+        // Initialize persistent dashboard library
+        // =============================================
+
+        if (dashboard_storage_init())
+        {
+            printf("Dashboard persistence: ENABLED\n");
+        }
+        else
+        {
+            printf("Dashboard persistence: RAM ONLY\n");
+        }
+    }
+    else
+    {
+        printf("SD card initialization: FAIL\n");
+
+        printf(
+            "Continuing without persistent storage\n"
+        );
+    }
+
+    lv_port_disp_init();
     lv_port_indev_init();
 
-
-    // =========================================
     // Initialize LVGL tick timer
-    // =========================================
+    esp_timer_create_args_t timer_args{};
 
-    esp_timer_handle_t tick_timer;
+    timer_args.callback = &inc_lvgl_tick;
+    timer_args.name = "lvgl_tick";
 
-    esp_timer_create_args_t timer_args = {};
-
-    timer_args.callback = lv_tick_cb;
-    timer_args.name = "lv_tick";
+    esp_timer_handle_t lvgl_tick_timer = nullptr;
 
     ESP_ERROR_CHECK(
         esp_timer_create(
             &timer_args,
-            &tick_timer
+            &lvgl_tick_timer
         )
     );
 
     ESP_ERROR_CHECK(
         esp_timer_start_periodic(
-            tick_timer,
+            lvgl_tick_timer,
             10000
         )
     );
 
-
-    // =========================================
-    // Initialize telemetry manager
-    // =========================================
-
+    // Initialize telemetry storage
     telemetry_manager_init();
 
-
-    // =========================================
-    // Initialize dashboard interface
-    // =========================================
-
+    // Initialize dashboard and run startup tests
     ui_init();
 
-
-    // =========================================
-    // Start simulated telemetry
-    // =========================================
-
-    if (telemetry_simulator_start())
-    {
-        printf("Telemetry simulator started\n");
-    }
-    else
-    {
-        printf("Telemetry simulator failed\n");
-    }
-
-
-    // =========================================
-    // Main graphical processing loop
-    // =========================================
+    printf("UI initialized\n");
 
     while (true)
     {
+        const auto &signals =
+            dashboard_manager_active_signals();
+
+        obd_telemetry_poll(
+            signals.data(),
+            signals.size()
+        );
+
         lv_timer_handler();
 
         vTaskDelay(pdMS_TO_TICKS(10));

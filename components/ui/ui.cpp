@@ -4871,23 +4871,6 @@ void ui_init()
         }
     }
 
-    // Temporary display performance test mode
-    lv_label_set_text(
-        obd_button_label,
-        "SIM"
-    );
-
-    lv_obj_set_style_bg_color(
-        obd_button,
-        lv_color_hex(0xD97706),
-        0
-    );
-
-    lv_obj_clear_flag(
-        obd_button,
-        LV_OBJ_FLAG_CLICKABLE
-    );
-
     // =========================================
     // Start graphical refresh timer
     // =========================================
